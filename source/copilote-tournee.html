@@ -444,6 +444,18 @@ details.fold:not([open]) > summary{border-bottom:0}
 .list.places .row > .sub{grid-column:1;grid-row:2;font-size:.85rem;color:var(--muted)}
 .list.places .row > .actions{grid-column:2;grid-row:1 / span 2;flex-wrap:nowrap;gap:6px}
 .acc-strip{background:var(--route-soft);border-bottom-color:var(--route)}
+.task-row{display:flex;gap:8px;align-items:flex-start}
+.task-txt{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left;cursor:pointer;flex:1;min-width:0;text-decoration:underline dotted color-mix(in srgb,var(--muted) 60%,transparent);text-underline-offset:3px}
+.task.done .task-txt{color:var(--muted);text-decoration:line-through}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;overflow:hidden}
+.seg button{font:inherit;font-size:.85rem;font-weight:600;background:none;border:0;padding:6px 12px;color:var(--muted);cursor:pointer;min-height:36px}
+.seg button[aria-selected="true"]{background:var(--route);color:var(--route-ink)}
+.task-search input{width:100%;box-sizing:border-box;border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:8px 10px;min-height:40px;font:inherit}
+.toast.act{pointer-events:auto;display:flex;gap:12px;align-items:center}
+.toast.act{width:min(92vw,420px);box-sizing:border-box;justify-content:space-between}
+#task-modal textarea{font:inherit;width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);resize:vertical}
+.toast.act button{font:inherit;font-weight:700;background:var(--signal);color:var(--signal-ink);border:0;border-radius:8px;padding:6px 12px;cursor:pointer;min-height:36px}
+.sheet-head{flex-wrap:wrap}
 .lock-strip{background:color-mix(in srgb,var(--alert) 10%,var(--surface));border-bottom-color:var(--alert);color:var(--ink)}
 .panel h4{font-family:var(--display);font-size:1.15rem;letter-spacing:.02em;margin:10px 0 0;padding-top:10px;border-top:1px solid var(--line)}
 body.locked > *:not(#lock){display:none !important}
@@ -1741,8 +1753,9 @@ const TOOLS_PLUS = turn => [
     inputSchema:{ type:'object', properties:{ texte:{ type:'string' }, duree_min:{ type:'number' }, client_id:{ type:'string' }, echeance:{ type:'string' } }, required:['texte'] },
     execute(inp){ const cid = inp.client_id && byId(String(inp.client_id)) ? String(inp.client_id) : ''; const t = addTache(inp.texte, inp.duree_min || 10, cid, isIso(inp.echeance) ? inp.echeance : ''); if (!t) throw new Error('Tâche vide');
       const r = cid && state.crs.find(x => x.client === cid && x.date === TODAY); if (r){ t.source = 'cr'; r.taches.push(t.id); saveTaches(); saveCrs(); } if (!$('#p-accueil').hidden) renderHome(); return { ajoutee:t.texte, taches_a_faire:tachesOuvertes().length }; } },
-  { name:'voir_taches', description:"Liste les tâches restant à faire (id, texte, durée, client, échéance) avec, pour les devis, le détail de ce qu'il faut chiffrer (lu dans les comptes rendus et sur les photos) et le nombre de photos.",
-    execute(){ return tachesOuvertes().map(t => ({ id:t.id, tache:t.texte, duree_min:t.duree, client:t.client ? byId(t.client)?.nom : '', echeance:t.echeance, a_chiffrer:t.details || '', photos:(t.photos || []).length })); } },
+  { name:'voir_taches', description:"Liste les tâches restant à faire (id, texte, durée, client, échéance) avec, pour les devis, le détail de ce qu'il faut chiffrer (lu dans les comptes rendus et sur les photos) et le nombre de photos. Avec faites=true : les tâches déjà réglées (les plus récentes d'abord), pour retrouver ce qui a été fait.",
+    inputSchema:{ type:'object', properties:{ faites:{ type:'boolean' } } },
+    execute(inp){ return (inp?.faites ? tachesFaites().slice(0, 40) : tachesOuvertes()).map(t => ({ id:t.id, tache:t.texte, duree_min:t.duree, client:t.client ? byId(t.client)?.nom : '', echeance:t.echeance, a_chiffrer:t.details || '', photos:(t.photos || []).length, ...(t.fait ? { faite_le:t.faitLe } : {}) })); } },
   { name:'terminer_tache', description:"Marque une tâche (id) comme réglée.",
     inputSchema:{ type:'object', properties:{ id:{ type:'string' } }, required:['id'] },
     execute(inp){ const t = state.taches.find(x => x.id === String(inp.id)); if (!t) throw new Error('Tâche inconnue'); t.fait = true; t.faitLe = TODAY; saveTaches(); if (!$('#p-accueil').hidden) renderHome(); return { reglee:t.texte, restantes:tachesOuvertes().length }; } },
@@ -2672,8 +2685,8 @@ function taskLine(t){
   const c = t.client && byId(t.client), late = t.echeance && t.echeance < TODAY, today = t.echeance === TODAY, ph = t.photos || [];
   const extra = (t.details ? `<div class="task-det">${t.details.split('\n').map(l => `<span>${esc(l)}</span>`).join('')}</div>` : '')
     + (ph.length ? `<div class="task-ph">${thumbs(ph.slice(0, 4), false)}${sample ? `<button class="linkbtn" data-act="ph-relire" data-id="${t.id}">${t.details ? 'Relire les photos' : 'Lire ce qu\'il faut chiffrer'}</button>` : ''}</div>` : '');
-  return `<li class="task"><label><input type="checkbox" data-tache="${t.id}" ${t.fait ? 'checked' : ''}> <span>${esc(t.texte)}</span></label>${extra}
-    <small class="note">≈ ${t.duree} min${c ? ' · ' + esc(c.nom) : ''}${t.source === 'cr' ? ' · compte rendu du ' + esc(frDate(t.creee)) : ''}${late ? ' · <span class="chip late">en retard</span>' : today ? ' · <span class="chip urgent">aujourd\'hui</span>' : t.echeance ? ' · avant le ' + esc(frDate(t.echeance)) : ''}</small></li>`;
+  return `<li class="task${t.fait ? ' done' : ''}"><div class="task-row"><input type="checkbox" data-tache="${t.id}" ${t.fait ? 'checked' : ''} aria-label="${t.fait ? 'Remettre à faire' : 'Marquer comme faite'} : ${esc(t.texte)}"><button type="button" class="task-txt" data-act="t-edit" data-id="${t.id}" title="Ouvrir la tâche">${esc(t.texte)}</button></div>${extra}
+    <small class="note">${t.fait ? `<span class="chip ok">faite${t.faitLe ? ' le ' + esc(frDate(t.faitLe)) : ''}</span>` : '≈ ' + t.duree + ' min'}${c ? ' · ' + esc(c.nom) : ''}${t.source === 'cr' ? ' · compte rendu du ' + esc(frDate(t.creee)) : ''}${t.fait ? '' : late ? ' · <span class="chip late">en retard</span>' : today ? ' · <span class="chip urgent">aujourd\'hui</span>' : t.echeance ? ' · avant le ' + esc(frDate(t.echeance)) : ''}</small></li>`;
 }
 function aheadMin(ft){
   const j = state.journal[TODAY]; if (!ft.next || !j?.prevu) return 0;
@@ -2695,15 +2708,66 @@ function freeCardHtml(){
     ${state.freeOpen && !real ? '<button class="linkbtn" data-act="free-close">Replier</button>' : ''}
   </div>`;
 }
+const tachesFaites = () => state.taches.filter(t => t.fait).sort((a,b) => (b.faitLe || '').localeCompare(a.faitLe || '') || (b.creee || '').localeCompare(a.creee || ''));
+function taskMatch(t, q){ if (!q) return true; const c = t.client && byId(t.client); return norm(t.texte + ' ' + (t.details || '') + ' ' + (c ? c.nom : '')).includes(norm(q)); }
 function tasksHtml(){
-  const open = tachesOuvertes();
-  return `<div class="sheet"><div class="sheet-head"><h3>Tâches rapides</h3><span class="note">${open.length} à faire</span></div>
-    <ul class="tasks pad">${open.slice(0, state.allTasks ? 100 : 4).map(taskLine).join('') || '<li class="note">Aucune tâche. Notez ici ce qu\'il faut régler entre deux visites : rappeler un client, envoyer un devis…</li>'}</ul>
-    ${open.length > 4 ? `<div class="pad"><button class="linkbtn" data-act="tasks-all">${state.allTasks ? 'Réduire' : 'Voir les ' + open.length + ' tâches'}</button></div>` : ''}
-    <form class="task-add pad" id="taskAdd"><input id="ta-txt" placeholder="Nouvelle tâche : rappeler M. Bordes, envoyer le devis…" autocomplete="off" aria-label="Nouvelle tâche">
+  const open = tachesOuvertes(), done = tachesFaites(), view = state.taskView === 'done' ? 'done' : 'todo', q = state.taskQ || '';
+  const list = (view === 'done' ? done : open).filter(t => taskMatch(t, q)), max = state.allTasks || q ? 200 : view === 'done' ? 6 : 4;
+  return `<div class="sheet"><div class="sheet-head"><h3>Tâches</h3>
+      <div class="seg" role="tablist"><button role="tab" aria-selected="${view === 'todo'}" data-act="t-view" data-v="todo">À faire (${open.length})</button><button role="tab" aria-selected="${view === 'done'}" data-act="t-view" data-v="done">Faites (${done.length})</button></div></div>
+    ${open.length + done.length > 5 ? `<div class="pad task-search"><input id="ta-q" type="search" placeholder="Chercher une tâche ou un client…" value="${esc(q)}" autocomplete="off" aria-label="Chercher une tâche"></div>` : ''}
+    <ul class="tasks pad">${list.slice(0, max).map(taskLine).join('') || `<li class="note">${q ? 'Aucune tâche ne correspond.' : view === 'done' ? 'Aucune tâche faite pour l\'instant. Les tâches cochées sont gardées ici : touchez-en une pour la relire, la modifier ou la remettre à faire.' : 'Aucune tâche. Notez ici ce qu\'il faut régler entre deux visites : rappeler un client, envoyer un devis…'}</li>`}</ul>
+    ${list.length > max || state.allTasks ? `<div class="pad"><button class="linkbtn" data-act="tasks-all">${state.allTasks ? 'Réduire' : 'Voir les ' + list.length + ' tâches'}</button></div>` : ''}
+    ${view === 'todo' ? `<form class="task-add pad" id="taskAdd"><input id="ta-txt" placeholder="Nouvelle tâche : rappeler M. Bordes, envoyer le devis…" autocomplete="off" aria-label="Nouvelle tâche">
       <select id="ta-dur" aria-label="Durée">${[5,10,15,30].map(m => `<option value="${m}" ${m === 10 ? 'selected' : ''}>${m} min</option>`).join('')}</select>
-      <input id="ta-date" type="date" aria-label="À faire avant le"><button class="btn small primary" type="submit">Ajouter</button></form>
+      <input id="ta-date" type="date" aria-label="À faire avant le"><button class="btn small primary" type="submit">Ajouter</button></form>` : ''}
   </div>`;
+}
+// Fiche d'une tâche : relire, modifier, cocher ou remettre à faire, supprimer
+function openTaskEdit(id){
+  const t = state.taches.find(x => x.id === id); if (!t) return;
+  state.taskEdit = id; const c = t.client && byId(t.client);
+  modal('task-modal', `<form id="te-form" autocomplete="off"><h2>${t.fait ? 'Tâche faite' : 'Tâche à faire'}</h2>
+    <p class="note">Créée le ${esc(frDate(t.creee))}${t.source === 'cr' ? ' (compte rendu)' : ''}${t.fait && t.faitLe ? ' · faite le ' + esc(frDate(t.faitLe)) : ''}</p>
+    <div class="field"><label for="te-txt">Tâche</label><textarea id="te-txt" rows="2">${esc(t.texte)}</textarea></div>
+    <div class="grid2">
+      <div class="field"><label for="te-cli">Client ou prospect</label><input id="te-cli" list="te-cl" value="${esc(c ? c.nom : '')}" placeholder="Aucun"><datalist id="te-cl">${state.contacts.slice().sort((a,b) => a.nom.localeCompare(b.nom)).map(x => `<option value="${esc(x.nom)}">`).join('')}</datalist></div>
+      <div class="field"><label for="te-dur">Durée</label><select id="te-dur">${[5,10,15,20,30,45,60].map(m => `<option value="${m}" ${(+t.duree || 10) === m ? 'selected' : ''}>${m} min</option>`).join('')}</select></div>
+      <div class="field"><label for="te-date">À faire avant le</label><input id="te-date" type="date" value="${esc(t.echeance || '')}"></div>
+    </div>
+    <div class="field"><label for="te-det">Détails, notes</label><textarea id="te-det" rows="4" placeholder="Ce qu'il faut chiffrer, à qui répondre, références…">${esc(t.details || '')}</textarea></div>
+    ${(t.photos || []).length ? thumbs(t.photos, false) : ''}
+    <p class="setup-err" id="te-err"></p>
+    <div class="actions"><button class="btn primary" type="submit">Enregistrer</button>
+      <button class="btn" type="button" data-act="t-toggle">${t.fait ? 'Remettre à faire' : '✓ Marquer comme faite'}</button>
+      ${c ? `<button class="btn" type="button" data-act="t-fiche" data-id="${esc(c.id)}">Fiche client</button>` : ''}
+      <button class="btn" type="button" data-act="t-close">Fermer</button></div>
+    <p><button class="linkbtn danger-link" type="button" data-act="t-del">Supprimer cette tâche</button></p></form>`, 'Tâche');
+  $('#te-form').onsubmit = e => { e.preventDefault(); if (saveTaskEdit()){ closeModal('task-modal'); flash('Tâche enregistrée.'); } };
+}
+function saveTaskEdit(){
+  const t = state.taches.find(x => x.id === state.taskEdit); if (!t) return false;
+  const txt = $('#te-txt').value.trim(), cn = $('#te-cli').value.trim();
+  if (!txt){ $('#te-err').textContent = 'Écrivez la tâche.'; return false; }
+  let cli = '';
+  if (cn){ const n = norm(cn), m = state.contacts.find(x => norm(x.nom) === n) || state.contacts.filter(x => norm(x.nom).includes(n)); cli = Array.isArray(m) ? (m.length === 1 ? m[0].id : null) : m.id;
+    if (cli == null){ $('#te-err').textContent = 'Client introuvable : choisissez-le dans la liste proposée, ou laissez vide.'; return false; } }
+  Object.assign(t, { texte:txt, client:cli, duree:+$('#te-dur').value || 10, echeance:$('#te-date').value || '', details:$('#te-det').value.trim() });
+  if (!t.details) delete t.details;
+  saveTaches(); afterTaskChange(); return true;
+}
+function setTaskDone(t, done, undoable){
+  t.fait = done; t.faitLe = done ? TODAY : ''; saveTaches(); afterTaskChange();
+  if (done && undoable) flashAction('Tâche réglée, gardée dans « Faites ».', 'Annuler', () => setTaskDone(t, false, false));
+  else flash(done ? 'Tâche réglée, gardée dans « Faites ».' : 'Tâche remise à faire.');
+}
+function afterTaskChange(){ refreshScreen(); if (state.fiche) renderFiche(); }
+function flashAction(t, label, fn){
+  document.querySelectorAll('.toast.act').forEach(x => x.remove());
+  const el = document.createElement('div'); el.className = 'toast act'; el.setAttribute('role', 'status');
+  el.innerHTML = `<span>${esc(t)}</span><button type="button">${esc(label)}</button>`;
+  el.querySelector('button').onclick = () => { el.remove(); fn(); };
+  document.body.appendChild(el); setTimeout(() => el.remove(), 7000);
 }
 
 /* ---------- Photos (notes, papiers remis, chantier) : rangées dans ce navigateur (IndexedDB), jamais envoyées ailleurs sauf à l'assistant quand on lui demande de les lire ---------- */
@@ -2896,7 +2960,8 @@ function modal(id, html, label){
 function closeModal(id){
   $('#' + id)?.remove();
   if (id === 'add-modal'){ state.add = null; state.stopPanel = null; }
-  if (id === 'fiche-modal') state.fiche = null;
+  if (id === 'fiche-modal'){ state.fiche = null; state.ficheDone = false; }
+  if (id === 'task-modal') state.taskEdit = null;
   if (!document.querySelector('.modal')) document.body.classList.remove('modal-open');
 }
 function refreshScreen(){ if (!$('#p-accueil').hidden) renderHome(); if (!$('#p-jour').hidden) renderDay(); if (!$('#p-portefeuille').hidden) renderPortfolio(); if (!$('#p-agenda').hidden) renderAgenda(); }
@@ -2968,7 +3033,7 @@ function renderFiche(){
   const c0 = byId(f.id); if (!c0) return closeModal('fiche-modal');
   setDay(TODAY);
   const c = pt(c0.id), d = daysSince(c0.derniere), nv = nextVisit(c0.id), inPlan = state.plan.stops.some(s => s.id === c0.id && !s.done), ch = c0.chantier;
-  const crs = state.crs.filter(r => r.client === c0.id).slice(-3).reverse(), tasks = state.taches.filter(t => t.client === c0.id && !t.fait);
+  const crs = state.crs.filter(r => r.client === c0.id).slice(-3).reverse(), tasks = state.taches.filter(t => t.client === c0.id && !t.fait), tasksDone = state.taches.filter(t => t.client === c0.id && t.fait).sort((a,b) => (b.faitLe || '').localeCompare(a.faitLe || ''));
   let h = `<div class="modal-top"><div><p class="eyebrow">${c0.type === 'client' ? 'Client' : 'Prospect'} · priorité ${prioLetter(c0.prio || 2)}</p><h2>${esc(c0.nom)}</h2>${c0.contact ? `<p>${esc(c0.contact)}</p>` : ''}</div><button class="modal-x" data-act="fi-close" aria-label="Fermer">×</button></div>`;
   if (!f.edit){
     h += `<div class="fiche-actions">
@@ -2991,7 +3056,8 @@ function renderFiche(){
       </dl>
       ${c0.type === 'prospect' ? `<div class="banner ok"><p>Ce prospect a passé commande ?</p><button class="btn small primary" data-act="fi-client">Il est devenu client</button></div>` : ''}
       <div class="sub-panel"><strong>Comptes rendus</strong>${crs.map(r => `<p class="note"><strong>${esc(frDate(r.date))}</strong> · ${esc(r.resume || r.texte.slice(0, 200) || 'photos')}</p>${thumbs(r.photos || [], false)}`).join('') || '<p class="note">Aucun pour l\'instant.</p>'}</div>
-      <div class="sub-panel"><strong>Tâches</strong><ul class="tasks">${tasks.map(taskLine).join('') || '<li class="note">Aucune.</li>'}</ul>
+      <div class="sub-panel"><strong>Tâches</strong><ul class="tasks">${tasks.map(taskLine).join('') || '<li class="note">Aucune à faire.</li>'}</ul>
+        ${tasksDone.length ? `<button class="linkbtn" data-act="fi-done-tasks">${state.ficheDone ? 'Masquer' : 'Voir'} les ${tasksDone.length} tâche${tasksDone.length > 1 ? 's' : ''} faite${tasksDone.length > 1 ? 's' : ''}</button>${state.ficheDone ? `<ul class="tasks">${tasksDone.map(taskLine).join('')}</ul>` : ''}` : ''}
         <div class="inline"><input id="fi-task" placeholder="Ex. : envoyer le devis, rappeler…" autocomplete="off" aria-label="Nouvelle tâche"><button class="btn small" data-act="fi-task">Ajouter</button></div></div>
       <div class="actions"><button class="btn" data-act="fi-edit">Modifier la fiche</button>${f.del ? `<span class="note">Supprimer définitivement ${esc(c0.nom)} ?</span><button class="btn small danger" data-act="fi-del-ok">Oui, supprimer</button><button class="btn small" data-act="fi-del-no">Non</button>` : '<button class="linkbtn danger-link" data-act="fi-del">Supprimer ce client</button>'}</div>`;
   } else {
@@ -3086,7 +3152,7 @@ function renderHome(){
       ${crPending().length ? `<div class="banner ok"><p><strong>Compte rendu à faire :</strong> ${crPending().map(c => esc(c.nom)).join(', ')}</p><div class="actions">${crPending().slice(0,3).map(c => `<button class="btn small primary" data-act="cr-open" data-id="${c.id}">${esc(c.nom.split(' ').slice(0,2).join(' '))}</button>`).join('')}</div></div>` : ''}
       ${tasksHtml()}
       <div class="quick"><button class="qbtn" data-act="tab" data-tab="agenda"><span>Demain</span><small>Voir la tournée de demain</small></button><button class="qbtn" data-act="tab" data-tab="bilan"><span>Bilan du test</span><small>Fiabilité mesurée</small></button></div>`;
-    $('#taskAdd').onsubmit = e => { e.preventDefault(); const t = addTache($('#ta-txt').value, $('#ta-dur').value, '', $('#ta-date').value); if (t){ renderHome(); flash('Tâche ajoutée.'); } };
+    if ($('#taskAdd')) $('#taskAdd').onsubmit = e => { e.preventDefault(); const t = addTache($('#ta-txt').value, $('#ta-dur').value, '', $('#ta-date').value); if (t){ renderHome(); flash('Tâche ajoutée.'); } };
     fillThumbs(el); return;
   }
   let h = `<div class="home-hero">
@@ -3148,7 +3214,7 @@ function renderHome(){
   h += `<form class="ask-home" id="askHome"><input id="askHomeIn" placeholder="Demandez : « Je pars de Bayonne à 10 h »…" autocomplete="off" aria-label="Question à l'assistant"><button class="btn primary" type="submit">Envoyer</button></form>`;
   el.innerHTML = h;
   fillThumbs(el);
-  $('#taskAdd').onsubmit = e => { e.preventDefault(); const t = addTache($('#ta-txt').value, $('#ta-dur').value, '', $('#ta-date').value); if (t){ renderHome(); flash('Tâche ajoutée.'); } };
+  if ($('#taskAdd')) $('#taskAdd').onsubmit = e => { e.preventDefault(); const t = addTache($('#ta-txt').value, $('#ta-dur').value, '', $('#ta-date').value); if (t){ renderHome(); flash('Tâche ajoutée.'); } };
   $('#askHome').onsubmit = e => { e.preventDefault(); const v = $('#askHomeIn').value.trim(); if (!v) return; showTab('assistant'); ask(v); };
 }
 
@@ -3627,6 +3693,13 @@ document.addEventListener('click', e => {
   else if (a === 'here-ok'){ const pl = findPlace($('#here-txt').value); if (!pl){ flash('Lieu introuvable : essayez une commune, un code postal ou un client.'); return; }
       state.here = { label:pl.nom || pl.label, ville:pl.ville || pl.label, lat:pl.lat, lng:pl.lng, date:TODAY, at:nowMin() }; state.hereOpen = false; renderHome(); }
   else if (a === 'tasks-all'){ state.allTasks = !state.allTasks; renderHome(); }
+  else if (a === 't-view'){ state.taskView = b.dataset.v; state.allTasks = false; renderHome(); }
+  else if (a === 't-edit'){ openTaskEdit(b.dataset.id); }
+  else if (a === 't-close'){ closeModal('task-modal'); }
+  else if (a === 't-toggle'){ const k = state.taches.find(x => x.id === state.taskEdit); if (k && saveTaskEdit()){ closeModal('task-modal'); setTaskDone(k, !k.fait, !k.fait); } }
+  else if (a === 't-fiche'){ closeModal('task-modal'); openFiche(b.dataset.id); }
+  else if (a === 't-del'){ const k = state.taches.find(x => x.id === state.taskEdit); if (k && confirm('Supprimer définitivement cette tâche ?')){ state.taches = state.taches.filter(x => x !== k); saveTaches(); closeModal('task-modal'); afterTaskChange(); flash('Tâche supprimée.'); } }
+  else if (a === 'fi-done-tasks'){ state.ficheDone = !state.ficheDone; renderFiche(); }
   else if (a === 'stop-open'){ state.stopPanel = null; openAdd('stop'); }
   else if (a === 'sp-kind'){ keepSp(); state.stopPanel.kind = b.dataset.v; renderAdd(); }
   else if (a === 'sp-dur'){ keepSp(); state.stopPanel.dur = +b.dataset.v; renderAdd(); }
@@ -3691,6 +3764,7 @@ document.addEventListener('input', e => {
   if (!state || e.target.closest('#lock')) return;   // écran verrouillé : rien d'autre ne réagit
   const t = e.target;
   if (state.setup?.err && t.closest('#p-setup')){ state.setup.err = ''; document.querySelector('.setup-err')?.remove(); }
+  if (t.id === 'ta-q'){ state.taskQ = t.value; const pos = t.selectionStart; renderHome(); const n = $('#ta-q'); if (n){ n.focus(); n.setSelectionRange(pos, pos); } return; }
   if (t.id === 'sp-q'){ state.stopPanel.q = t.value; keepSp(); const pos = t.selectionStart; renderAdd(); const n = $('#sp-q'); n.focus(); n.setSelectionRange(pos,pos); }
   else if (t.id === 'ad-q'){ state.add.q = t.value; const pos = t.selectionStart; renderAdd(); const n = $('#ad-q'); n.focus(); n.setSelectionRange(pos,pos); }
   else if (t.id === 'uq'){ state.urgentQuery = t.value; const pos = t.selectionStart; renderDay(); const n = $('#uq'); n.focus(); n.setSelectionRange(pos,pos); }
@@ -3700,7 +3774,7 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => {
   if (!state || e.target.closest('#lock')) return;   // écran verrouillé : rien d'autre ne réagit
   const t = e.target;
-  if (t.dataset.tache){ const k = state.taches.find(x => x.id === t.dataset.tache); if (k){ k.fait = t.checked; k.faitLe = t.checked ? TODAY : ''; saveTaches(); if (t.checked) flash('Tâche réglée.'); setTimeout(() => { if (!$('#p-accueil').hidden) renderHome(); }, 400); } }
+  if (t.dataset.tache){ const k = state.taches.find(x => x.id === t.dataset.tache); if (k){ const on = t.checked; setTimeout(() => setTaskDone(k, on, true), 350); } }
   else if (t.id === 'pff'){ state.pf.filter = t.value; renderPortfolio(); }
   else if (t.id === 'imp-mode' || t.id === 'imp-type'){ state.impOpts = { ...(state.impOpts || {}), [t.id === 'imp-mode' ? 'mode' : 'defType']: t.value }; renderPortfolio(); }
   else if (t.dataset.pv){ state.pv[t.dataset.pv] = t.value; state.pv.limit = 150; renderPortfolio(); }
