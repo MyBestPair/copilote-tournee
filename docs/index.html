@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0c6a47">
 <meta name="description" content="Copilote de tournée : vos tournées de commercial organisées, vos imprévus gérés, vos comptes rendus dictés. Version de test.">
 <meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' https://router.project-osrm.org https://copilote-tournee.studio-conseiller.workers.dev https://data.geopf.fr https://api-adresse.data.gouv.fr; worker-src 'self' blob:; base-uri 'self'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' https://router.project-osrm.org https://routing.openstreetmap.de https://copilote-tournee.studio-conseiller.workers.dev https://data.geopf.fr https://api-adresse.data.gouv.fr; worker-src 'self' blob:; base-uri 'self'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -901,16 +901,33 @@ const legMin = (a, b, k) => { const r = ROADS.get(rkey(a, b)); return r ? r[1] :
 const roadsKnown = seq => seq.length > 1 && seq.every((p, i) => !i || ROADS.has(rkey(seq[i-1], p)));
 const ROAD_BUSY = new Set();
 function daySeq(){ setDay(TODAY); const seq = [START(), ...state.plan.stops.map(s => pt(s.id))]; if (END()) seq.push(END()); return seq.filter(p => p && Number.isFinite(p.lat)); }
+// Itinéraire sur les routes : serveur OSRM de démonstration, puis celui de l'association FOSSGIS (openstreetmap.de) en secours
+const ROUTERS = ['https://router.project-osrm.org/route/v1/driving/', 'https://routing.openstreetmap.de/routed-car/route/v1/driving/'];
+const ROAD_FAIL = new Map();   // trajet en échec → heure, pour ne pas réessayer en boucle
+let ROAD_ERR = '';
+async function fetchRoute(seq){
+  const coords = seq.map(p => p.lng.toFixed(5) + ',' + p.lat.toFixed(5)).join(';');
+  for (const base of ROUTERS){
+    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 10000);
+    try {
+      const r = await fetch(base + coords + '?overview=full&geometries=geojson&steps=false', { signal:ctl.signal, referrerPolicy:'no-referrer' });
+      if (!r.ok){ ROAD_ERR = 'http ' + r.status; continue; }
+      const d = await r.json(), route = d.routes?.[0]; if (!route){ ROAD_ERR = d.code || 'pas d\'itinéraire'; continue; }
+      ROAD_ERR = ''; return route;
+    } catch (e){ ROAD_ERR = e?.name === 'AbortError' ? 'délai dépassé' : 'injoignable'; }
+    finally { clearTimeout(to); }
+  }
+  return null;
+}
 async function fetchRoads(){
   if (!STANDALONE || !MAPON() || !navigator.onLine || !state.plan?.stops.length) return;
   const seq = daySeq(), key = seq.map(p => p.lat.toFixed(4) + ',' + p.lng.toFixed(4)).join(';');
   if ((roadsKnown(seq) && GEOM.has(key)) || ROAD_BUSY.has(key) || seq.length > 25) return;
+  if (Date.now() - (ROAD_FAIL.get(key) || 0) < 120000) return;   // échec il y a moins de 2 min
   ROAD_BUSY.add(key);
   try {
-    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 9000);
-    const r = await fetch('https://router.project-osrm.org/route/v1/driving/' + seq.map(p => p.lng.toFixed(5) + ',' + p.lat.toFixed(5)).join(';') + '?overview=full&geometries=geojson&steps=false', { signal:ctl.signal });
-    clearTimeout(to); if (!r.ok) throw 0;
-    const d = await r.json(), route = d.routes?.[0]; if (!route) throw 0;
+    const route = await fetchRoute(seq);
+    if (!route){ ROAD_FAIL.set(key, Date.now()); if (!$('#p-jour').hidden) renderDay(); return; }
     route.legs.forEach((l, i) => ROADS.set(rkey(seq[i], seq[i+1]), [Math.round(l.distance / 100) / 10, Math.round(l.duration / 60 * 1.1)]));   // +10 % sur le temps : feux, bourgs, stationnement
     GEOM.set(key, route.geometry.coordinates.map(([lng, lat]) => [lat, lng]));
     const o = {}; [...ROADS].slice(-4000).forEach(([k, v]) => { o[k] = v; }); store.set('cop.roads', o);
@@ -1392,7 +1409,7 @@ function renderDay(){
         <div class="legend">${stops.length ? `<button class="linkbtn" data-act="map-all">${state.mapAll ? 'Cadrer sur la tournée' : 'Voir tous mes clients'}</button>` : ''}<span><i style="background:var(--route)"></i>Tournée</span><span><i style="background:var(--signal)"></i>Imprévu / rendez-vous / étape</span><span><i style="background:var(--client)"></i>Client</span><span><i style="border:2px solid var(--prospect);border-radius:2px;transform:rotate(45deg);width:9px;height:9px"></i>Prospect</span><span><i style="border:2px solid var(--alert)"></i>Client à revoir</span></div>
       </div>
       <div id="detail"></div>
-      <p class="note">${isToday && roadsKnown(daySeq()) ? 'Distances et temps de trajet routiers réels (OpenStreetMap), avec 10 % de marge.' : `Distances estimées à vol d'oiseau × ${fr(S().coef,1)} et ${S().vitesse} km/h de moyenne (réglables).`}${STANDALONE ? '' : ' La version installable calcule les vrais trajets routiers.'}</p>
+      <p class="note">${isToday && roadsKnown(daySeq()) ? 'Distances et temps de trajet routiers réels (OpenStreetMap), avec 10 % de marge.' : `Distances estimées à vol d'oiseau × ${fr(S().coef,1)} et ${S().vitesse} km/h de moyenne (réglables).${isToday && STANDALONE && MAPON() && ROAD_ERR ? ` Tracé sur les routes indisponible pour l'instant : le service d'itinéraire ne répond pas depuis ce réseau (${esc(ROAD_ERR)}), nouvel essai dans 2 minutes.` : ''}`}${STANDALONE ? '' : ' La version installable calcule les vrais trajets routiers.'}</p>
     </div>
     <div class="sheet">
       <div class="sheet-head"><h3>Feuille de route${fd?.secteur ? ' · secteur ' + esc(fd.secteur) : ''}</h3><span class="note num">Départ ${esc(DAYP.debut)} · ${esc(placeName(DAYP.start))}</span></div>`;
