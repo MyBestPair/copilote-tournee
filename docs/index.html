@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0c6a47">
 <meta name="description" content="Copilote de tournée : vos tournées de commercial organisées, vos imprévus gérés, vos comptes rendus dictés. Version de test.">
 <meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' https://router.project-osrm.org https://copilote-tournee.studio-conseiller.workers.dev https://data.geopf.fr; worker-src 'self' blob:; base-uri 'self'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' https://router.project-osrm.org https://copilote-tournee.studio-conseiller.workers.dev https://data.geopf.fr https://api-adresse.data.gouv.fr; worker-src 'self' blob:; base-uri 'self'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -2291,19 +2291,31 @@ async function applyImport(){
 const GEO_URL = 'https://data.geopf.fr/geocodage/search';
 const geoAllowed = () => STANDALONE && MAPON() && navigator.onLine;
 const GEO_LEVEL = { adresse:'au numéro près', rue:'à la rue', 'lieu-dit':'au lieu-dit', commune:'au centre de la commune', gps:'position GPS relevée sur place', manuel:'position relevée sur place' };
-async function geocodeAddr(adresse, cp, ville){
-  const q = [adresse, cp, ville].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim(); if (q.length < 3) return null;
+const GEO_URLS = ['https://data.geopf.fr/geocodage/search', 'https://api-adresse.data.gouv.fr/search/'];
+let GEO_LAST_ERR = '';
+// Adresse épurée de ce qui gêne la recherche : boîte postale, CS, cedex, « lieu-dit », téléphone collé…
+const cleanAddr = a => String(a || '').replace(/\b(BP|B\.P\.|CS|TSA)\s*\d+/gi, ' ').replace(/\bcedex\b\s*\d*/gi, ' ').replace(/\blieu[- ]dit\b/gi, ' ').replace(/\s+/g, ' ').replace(/^[\s,;-]+|[\s,;-]+$/g, '').trim();
+async function geoQuery(base, q, cp){
   const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 9000);
   try {
-    const r = await fetch(GEO_URL + '?index=address&limit=1&q=' + encodeURIComponent(q.slice(0, 200)) + (/^\d{5}$/.test(cp || '') ? '&postcode=' + cp : ''), { signal:ctl.signal });
-    if (!r.ok) return null;
-    const f = (await r.json()).features?.[0]; if (!f?.geometry?.coordinates) return null;
-    const p = f.properties || {}, [lng, lat] = f.geometry.coordinates;
-    const level = p.type === 'housenumber' ? 'adresse' : p.type === 'street' ? 'rue' : p.type === 'locality' ? 'lieu-dit' : 'commune';
-    if ((p.score || 0) < (level === 'commune' ? 0.3 : 0.45) || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    if (cp && p.postcode && p.postcode.slice(0, 2) !== cp.slice(0, 2)) return null;   // autre département : on n'y croit pas
-    return { lat, lng, level, label:p.label || q };
-  } catch { return null; } finally { clearTimeout(to); }
+    const r = await fetch(base + '?limit=1&q=' + encodeURIComponent(q.slice(0, 200)) + (/^\d{5}$/.test(cp || '') ? '&postcode=' + cp : ''), { signal:ctl.signal });
+    if (!r.ok) return { err:'http ' + r.status };
+    return { f:(await r.json()).features?.[0] || null };
+  } catch (e){ return { err:e?.name === 'AbortError' ? 'délai dépassé' : 'injoignable' }; } finally { clearTimeout(to); }
+}
+// Renvoie { lat, lng, level, label }, null si l'adresse est introuvable, ou { err } si le service ne répond pas
+async function geocodeAddr(adresse, cp, ville){
+  const q = [cleanAddr(adresse), cp, ville].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim(); if (q.length < 3) return null;
+  let res = null;
+  for (const base of GEO_URLS){ res = await geoQuery(base, q, cp); if (!res.err) break; }
+  if (res.err){ GEO_LAST_ERR = res.err; return { err:res.err }; }
+  GEO_LAST_ERR = '';
+  const f = res.f; if (!f?.geometry?.coordinates) return null;
+  const p = f.properties || {}, [lng, lat] = f.geometry.coordinates;
+  const level = p.type === 'housenumber' ? 'adresse' : p.type === 'street' ? 'rue' : p.type === 'locality' ? 'lieu-dit' : 'commune';
+  if ((p.score || 0) < (level === 'commune' ? 0.3 : 0.4) || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (cp && p.postcode && p.postcode.slice(0, 2) !== cp.slice(0, 2)) return null;   // autre département : on n'y croit pas
+  return { lat, lng, level, label:p.label || q };
 }
 const geoKey = c => [c.adresse, c.cp, c.ville].map(x => String(x || '').trim().toLowerCase()).join('|');
 const needGeo = c => c && (c.adresse || '').trim() && !['adresse', 'gps', 'manuel'].includes(c.geo) && c.geoTried !== geoKey(c);
@@ -2312,28 +2324,41 @@ let GEO_BUSY = false;
 async function geocodeAll(showMsg){
   if (GEO_BUSY || !geoAllowed()) return 0;
   const todo = state.contacts.filter(needGeo); if (!todo.length) return 0;
-  GEO_BUSY = true; let done = 0, better = 0, i = 0;
+  GEO_BUSY = true; let done = 0, better = 0, i = 0, errs = 0, notFound = 0;
   const step = () => { if (showMsg && !$('#p-portefeuille').hidden){ state.pfMsg = `Placement des adresses sur la carte : ${done} / ${todo.length}…`; renderPortfolio(); } };
   try {
     await Promise.all([0, 1, 2, 3, 4].map(async () => {
       while (i < todo.length){
         const c = todo[i++], key = geoKey(c), g = await geocodeAddr(c.adresse, c.cp, c.ville);
-        if (geoKey(c) === key){ c.geoTried = key; if (g && g.level !== 'commune'){ c.lat = g.lat; c.lng = g.lng; c.approx = false; c.geo = g.level; better++; } }
+        if (g?.err){ errs++; if (errs >= 5 && errs === done + 1){ i = todo.length; } }   // service injoignable : on arrête, on réessaiera
+        else if (geoKey(c) === key){ c.geoTried = key; if (g && g.level !== 'commune'){ c.lat = g.lat; c.lng = g.lng; c.approx = false; c.geo = g.level; better++; } else notFound++; }
         done++; if (done % 10 === 0) step();
       }
     }));
   } finally { GEO_BUSY = false; }
   saveContacts();
   if (better && state.plan && !(state.plan.stops || []).some(s => s.done || s.arrivedAt != null)) buildPlan();
-  if (showMsg){ const rest = state.contacts.filter(c => located(c) && c.approx).length; state.pfMsg = `${better} adresse${better > 1 ? 's' : ''} placée${better > 1 ? 's' : ''} précisément sur la carte.${rest ? ` ${rest} reste${rest > 1 ? 'nt' : ''} au centre de leur commune (adresse absente ou introuvable) : ouvrez la fiche pour corriger l'adresse, ou touchez « Je suis chez ce client » une fois sur place.` : ''}`; }
+  state.geoReport = { at:Date.now(), better, notFound, errs, err:GEO_LAST_ERR };
+  if (showMsg){ state.pfMsg = errs && !better ? `Le service d'adresses de l'IGN ne répond pas depuis ce réseau (${GEO_LAST_ERR}). Essayez avec une autre connexion (4G), puis « Replacer les adresses ».`
+    : `${better} adresse${better > 1 ? 's' : ''} placée${better > 1 ? 's' : ''} précisément sur la carte.${notFound ? ` ${notFound} introuvable${notFound > 1 ? 's' : ''} : ouvrez la fiche pour vérifier l'adresse, ou touchez « Je suis chez ce client » une fois sur place.` : ''}${errs ? ` ${errs} non traitée${errs > 1 ? 's' : ''} (service injoignable), nouvel essai plus tard.` : ''}`; }
   refreshScreen(); if (!$('#p-portefeuille').hidden) renderPortfolio();
   return better;
+}
+function geoPanel(){
+  if (state.source !== 'import') return '';
+  const cs = state.contacts, n = k => cs.filter(c => c.geo === k).length, noAdr = cs.filter(c => !(c.adresse || '').trim()).length;
+  const prec = n('adresse') + n('gps') + n('manuel'), rue = n('rue') + n('lieu-dit'), approx = cs.filter(c => located(c) && c.approx).length;
+  const why = !STANDALONE ? 'Le placement précis se fait dans la version installable (téléphone ou ordinateur).' : !MAPON() ? 'Placement précis coupé : activez « Vraie carte, trajets routiers et adresses précises » dans Réglages › Sécurité.' : !navigator.onLine ? 'Hors connexion : placement précis au retour du réseau.' : GEO_BUSY ? 'Placement en cours…' : '';
+  return `<div class="panel geo-state"><h3>Position des adresses sur la carte</h3>
+    <p class="note"><span class="chip ok">${prec} au numéro près</span><span class="chip warn">${rue} à la rue</span><span class="chip late">${approx} au centre de la commune</span>${noAdr ? `<span class="chip">${noAdr} sans rue dans le fichier</span>` : ''}</p>
+    ${why ? `<p class="note">${why}</p>` : state.geoReport?.errs ? `<p class="note">Dernier essai : service d'adresses injoignable (${esc(state.geoReport.err || '')}). Essayez avec la 4G.</p>` : ''}
+    ${STANDALONE && MAPON() ? `<div class="actions"><button class="btn small" data-act="geo-all" ${GEO_BUSY ? 'disabled' : ''}>Replacer toutes les adresses</button></div>` : ''}</div>`;
 }
 // Un lieu (domicile, dépôt…) : adresse complète si possible, sinon commune
 async function placeFromText(t){
   t = String(t || '').trim(); if (!t) return null;
   const cp = cleanCp((t.match(/\b\d{5}\b/) || [''])[0]);
-  if (geoAllowed()){ const g = await geocodeAddr(t, '', ''); if (g && (g.level !== 'commune' || !/\d/.test(t.replace(/\b\d{5}\b/, '')))) return { label:t, lat:g.lat, lng:g.lng, geo:g.level }; }
+  if (geoAllowed()){ const g = await geocodeAddr(t, '', ''); if (g && !g.err && (g.level !== 'commune' || !/\d/.test(t.replace(/\b\d{5}\b/, '')))) return { label:t, lat:g.lat, lng:g.lng, geo:g.level }; }
   await loadCommunes();
   const ville = t.replace(/\b\d{5}\b/, '').replace(/^.*,\s*/, '').trim() || t, L = locate(cp, ville) || locate(cp, t);
   return L ? { label:t, lat:L.p[0], lng:L.p[1], geo:'commune' } : null;
@@ -2528,6 +2553,7 @@ function renderPortfolio(){
   if (f === 'nonloc') list = list.filter(c => !located(c));
   const imp = state.imp;
   let html = `<div><h2>Vos clients</h2><p class="note">${cs.length} contacts : ${nC} clients, ${cs.length - nC} prospects${state.source === 'exemple' ? ' · <strong>exemple fictif</strong>' : ' · importé le ' + frDate(state.importedAt)}${nUn ? ` · <strong>${nUn} à localiser</strong>` : ''}.</p></div>
+  ${geoPanel()}
   ${state.pfMsg ? `<div class="banner ok" role="status"><p>${esc(state.pfMsg)}</p>${nUn && sample ? '<button class="btn small" data-act="geo">Localiser avec l\'assistant</button>' : ''}</div>` : ''}
   <div class="seg" role="group" aria-label="Vue des clients"><button class="${state.pf.view !== 'plan' ? 'on' : ''}" data-act="pf-view" data-v="liste">Liste</button><button class="${state.pf.view === 'plan' ? 'on' : ''}" data-act="pf-view" data-v="plan">Plan de visites</button></div>`;
   if (state.pf.view === 'plan' && !state.imp && !pdfCtl && !state.pdfAsk){ $('#p-portefeuille').innerHTML = html + planHtml(); return; }
@@ -3106,13 +3132,14 @@ async function saveFiche(){
   const cp = cleanCp(v('cp')), ville = v('ville'), adr = v('adresse');
   if (cp !== (c.cp || '') || ville !== (c.ville || '') || adr !== (c.adresse || '') || (state.fiche.nouveau && !located(c))){
     const g = adr && geoAllowed() ? await geocodeAddr(adr, cp, ville) : null;
-    if (g && g.level !== 'commune'){ c.lat = g.lat; c.lng = g.lng; c.approx = false; c.geo = g.level; }
+    if (g?.err) flash('Service d\'adresses injoignable : contact placé au centre de la commune pour l\'instant.');
+    if (g && !g.err && g.level !== 'commune'){ c.lat = g.lat; c.lng = g.lng; c.approx = false; c.geo = g.level; }
     else {
       const L = locate(cp, ville);
       if (!L && (cp || ville)){ err('Commune introuvable : vérifiez la ville ou le code postal.'); return; }
       if (L){ c.lat = L.p[0] + (Math.random() - 0.5)*0.004; c.lng = L.p[1] + (Math.random() - 0.5)*0.006; c.approx = true; c.geo = 'commune'; }
     }
-    c.geoTried = [adr, cp, ville].map(x => String(x || '').trim().toLowerCase()).join('|');
+    if (!g?.err) c.geoTried = [adr, cp, ville].map(x => String(x || '').trim().toLowerCase()).join('|');
   }
   const t = v('ch');
   if (t){ const pl = findPlace(t); if (!pl || pl.id){ err('Commune du chantier introuvable.'); return; }
@@ -3651,6 +3678,7 @@ document.addEventListener('click', e => {
   else if (a === 'lieu-edit'){ state.lieuEdit = b.dataset.id; renderSettings(); $('#l-ou')?.focus(); }
   else if (a === 'lieu-cancel'){ state.lieuEdit = null; renderSettings(); }
   else if (a === 'fi-gps'){ gpsForContact(b.dataset.id); }
+  else if (a === 'geo-all'){ state.contacts.forEach(c => { if (!['gps', 'manuel'].includes(c.geo)){ delete c.geoTried; if (c.geo === 'commune') delete c.geo; } }); state.pfMsg = 'Placement des adresses en cours…'; renderPortfolio(); geocodeAll(true); }
   else if (a === 'lieu-del'){ const L = lieux().filter(l => l.id !== b.dataset.id); state.settings.lieux = L; if (S().depart === b.dataset.id) state.settings.depart = L[0].id; if (S().retour === b.dataset.id) state.settings.retour = 'same';
       Object.values(state.dayOpts).forEach(o => { if (o.from === b.dataset.id) delete o.from; if (o.to === b.dataset.id) delete o.to; }); store.set('cop.jours', state.dayOpts); renderSettings(); saveSettings(); }
   else if (a === 'copy'){ const t = b.dataset.text; const done = () => { const o = b.textContent; b.textContent = 'Copié'; setTimeout(() => b.textContent = o, 1400); };
@@ -4082,7 +4110,9 @@ if (S().setupDone) showTab('accueil'); else showSetup(0);
 startCapabilities();
 startSync();
 setTimeout(askLock, 600);
-setTimeout(() => { if (state.source === 'import') geocodeAll(false); }, 2500);
+setTimeout(() => { if (state.source !== 'import') return;
+  if (!S().geoV2){ state.contacts.forEach(c => { if (!['adresse', 'gps', 'manuel'].includes(c.geo)) delete c.geoTried; }); state.settings.geoV2 = true; store.set('cop.settings', state.settings); }
+  geocodeAll(!$('#p-portefeuille').hidden); }, 2500);
 }
 
 function setupDict(){
