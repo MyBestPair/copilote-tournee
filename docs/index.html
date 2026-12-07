@@ -900,6 +900,8 @@ const legKm = (a, b) => { const r = ROADS.get(rkey(a, b)); return r ? r[0] : km(
 const legMin = (a, b, k) => { const r = ROADS.get(rkey(a, b)); return r ? r[1] : driveMin(k); };
 const roadsKnown = seq => seq.length > 1 && seq.every((p, i) => !i || ROADS.has(rkey(seq[i-1], p)));
 const ROAD_BUSY = new Set();
+// Trajet du jour affiché (aujourd'hui ou un autre jour) : départ, arrêts, retour — DAYP doit déjà être celui de ce jour
+function viewSeq(){ const seq = [START(), ...(curStops || []).map(s => pt(s.id))]; if (END()) seq.push(END()); return seq.filter(p => p && Number.isFinite(p.lat)); }
 function daySeq(){ setDay(TODAY); const seq = [START(), ...state.plan.stops.map(s => pt(s.id))]; if (END()) seq.push(END()); return seq.filter(p => p && Number.isFinite(p.lat)); }
 // Itinéraire sur les routes : serveur OSRM de démonstration, puis celui de l'association FOSSGIS (openstreetmap.de) en secours
 const ROUTERS = ['https://router.project-osrm.org/route/v1/driving/', 'https://routing.openstreetmap.de/routed-car/route/v1/driving/'];
@@ -919,19 +921,19 @@ async function fetchRoute(seq){
   }
   return null;
 }
-async function fetchRoads(){
-  if (!STANDALONE || !MAPON() || !navigator.onLine || !state.plan?.stops.length) return;
-  const seq = daySeq(), key = seq.map(p => p.lat.toFixed(4) + ',' + p.lng.toFixed(4)).join(';');
+async function fetchRoads(seqIn){
+  if (!STANDALONE || !MAPON() || !navigator.onLine || (!seqIn && !state.plan?.stops.length)) return;
+  const seq = seqIn || daySeq(), forDay = seqIn ? state.viewDate : TODAY, key = seq.map(p => p.lat.toFixed(4) + ',' + p.lng.toFixed(4)).join(';');
   if ((roadsKnown(seq) && GEOM.has(key)) || ROAD_BUSY.has(key) || seq.length > 25) return;
   if (Date.now() - (ROAD_FAIL.get(key) || 0) < 120000) return;   // échec il y a moins de 2 min
   ROAD_BUSY.add(key);
   try {
     const route = await fetchRoute(seq);
-    if (!route){ ROAD_FAIL.set(key, Date.now()); if (!$('#p-jour').hidden) renderDay(); return; }
+    if (!route){ ROAD_FAIL.set(key, Date.now()); if (!$('#p-jour').hidden && state.viewDate === forDay) renderDay(); return; }
     route.legs.forEach((l, i) => ROADS.set(rkey(seq[i], seq[i+1]), [Math.round(l.distance / 100) / 10, Math.round(l.duration / 60 * 1.1)]));   // +10 % sur le temps : feux, bourgs, stationnement
     GEOM.set(key, route.geometry.coordinates.map(([lng, lat]) => [lat, lng]));
     const o = {}; [...ROADS].slice(-4000).forEach(([k, v]) => { o[k] = v; }); store.set('cop.roads', o);
-    if (!$('#p-jour').hidden) renderDay(); else if (!$('#p-accueil').hidden) renderHome();
+    if (!$('#p-jour').hidden){ if (state.viewDate === forDay) renderDay(); } else if (!$('#p-accueil').hidden) renderHome();
   } catch {} finally { ROAD_BUSY.delete(key); }
 }
 const tok = n => getComputedStyle(document.documentElement).getPropertyValue('--' + n).trim();
@@ -1409,7 +1411,7 @@ function renderDay(){
         <div class="legend">${stops.length ? `<button class="linkbtn" data-act="map-all">${state.mapAll ? 'Cadrer sur la tournée' : 'Voir tous mes clients'}</button>` : ''}<span><i style="background:var(--route)"></i>Tournée</span><span><i style="background:var(--signal)"></i>Imprévu / rendez-vous / étape</span><span><i style="background:var(--client)"></i>Client</span><span><i style="border:2px solid var(--prospect);border-radius:2px;transform:rotate(45deg);width:9px;height:9px"></i>Prospect</span><span><i style="border:2px solid var(--alert)"></i>Client à revoir</span></div>
       </div>
       <div id="detail"></div>
-      <p class="note">${isToday && roadsKnown(daySeq()) ? 'Distances et temps de trajet routiers réels (OpenStreetMap), avec 10 % de marge.' : `Distances estimées à vol d'oiseau × ${fr(S().coef,1)} et ${S().vitesse} km/h de moyenne (réglables).${isToday && STANDALONE && MAPON() && ROAD_ERR ? ` Tracé sur les routes indisponible pour l'instant : le service d'itinéraire ne répond pas depuis ce réseau (${esc(ROAD_ERR)}), nouvel essai dans 2 minutes.` : ''}`}${STANDALONE ? '' : ' La version installable calcule les vrais trajets routiers.'}</p>
+      <p class="note">${(isToday ? roadsKnown(daySeq()) : roadsKnown(viewSeq())) ? 'Distances et temps de trajet routiers réels (OpenStreetMap), avec 10 % de marge.' : `Distances estimées à vol d'oiseau × ${fr(S().coef,1)} et ${S().vitesse} km/h de moyenne (réglables).${STANDALONE && MAPON() && ROAD_ERR ? ` Tracé sur les routes indisponible pour l'instant : le service d'itinéraire ne répond pas depuis ce réseau (${esc(ROAD_ERR)}), nouvel essai dans 2 minutes.` : ''}`}${STANDALONE ? '' : ' La version installable calcule les vrais trajets routiers.'}</p>
     </div>
     <div class="sheet">
       <div class="sheet-head"><h3>Feuille de route${fd?.secteur ? ' · secteur ' + esc(fd.secteur) : ''}</h3><span class="note num">Départ ${esc(DAYP.debut)} · ${esc(placeName(DAYP.start))}</span></div>`;
@@ -1464,7 +1466,7 @@ function renderDay(){
   el.innerHTML = html;
   setDay(iso);
   renderMap(); renderDetail();
-  if (isToday) fetchRoads();
+  if (isToday) fetchRoads(); else if (curStops?.length) fetchRoads(viewSeq());   // les autres jours aussi : tracé sur les routes et temps réels
 }
 function urgentPanel(isToday){
   const q = norm(state.urgentQuery);
